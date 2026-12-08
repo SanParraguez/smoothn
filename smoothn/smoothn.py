@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-Implementation of smoothn(y)
+Smooth and predict incomplete gridded data.
 """
+
 __all__ = [
     'smoothn'
 ]
-# ====== IMPORT LIBRARIES ======
+
+# === IMPORTS =======================================================
 
 import numpy as np
 from scipy.fft import dctn, idctn
@@ -13,50 +15,93 @@ from scipy.optimize import minimize
 from scipy.ndimage.morphology import distance_transform_edt
 
 
-# ================================================================================================
+# === FUNCTIONS =====================================================
+
 def smoothn(y, s=None, tolz=1e-3, z0=None, w=None, di=None,
             robust=False, max_iter=1000, robust_iter=3, workers=1,
             return_s=False):
     """
-    Fast smooths an array of data based on the cosine discrete transform. Allows to choose the smoothing parameter,
-    or calculate it using a GCVscore.
-    Also, it implements a robust iteration (False by default) to ignore outlier points.
+    Smooth gridded data and predict values at missing locations.
+
+    The fit uses a discrete cosine transform and penalized least squares. The
+    smoothing parameter can be supplied directly or selected by minimizing
+    the generalized cross-validation (GCV) score. Optional robust iterations
+    reduce the influence of outliers.
 
     Parameters
     ----------
-    y : np.ma.MaskedArray or np.ndarray
-        Data to be smoothed and filled.
-    s : None or float
-        Smoothing parameter, calculated automatically if not provided to minimize gcv score.
-    tolz : float
-        Tolerance of iteration over z (prediction of data).
-    z0 : np.ndarray
-        Initial guess for z, calculated with nearest neighbor if not provided
-    w : np.ndarray
-        Weights array, if not provided assumes all data has the same confidence
-    di : tuple
-        Grid dimensions, assumed regular if not given
-    robust : bool
-        Indicates if the robust iteration is executed
-    workers : int
-        Number of workers assigned to Scipy functions `fft.dctn` and `fft.idctn`
-    max_iter : int
-        Maximum number of iterations. Default: 1,000
-    robust_iter : int
-        Number of robust iterations to perform. Notice that the max_iter value works inside the number of robust
-        iterations, leading to a maximum of `robust_iter * max_iter` iterations. Default: 3
-    return_s : bool
-        Indicates if s value should be returned. Useful for fine-tuning after calculation.
+    y : numpy.ndarray or numpy.ma.MaskedArray
+        One- or higher-dimensional gridded observations. For an ordinary
+        array, ``NaN`` and infinite values are treated as missing; for a
+        masked array, its existing mask is used.
+    s : float or None, optional
+        Non-negative smoothing parameter. If ``None``, choose it by
+        minimizing the GCV score. The default is ``None``.
+    tolz : float, optional
+        Relative change tolerance for the iterative fit. Iteration stops when
+        the change in the estimate is below this value. The default is
+        ``1e-3``.
+    z0 : numpy.ndarray or None, optional
+        Initial estimate of the smoothed data, used when weighted fitting is
+        needed. If omitted, the implementation initializes from the observed
+        values using nearest-neighbor estimates. The default is ``None``.
+        When weighted fitting is active, passing a multi-element array
+        currently raises an ambiguous truth-value error; leave this unset to
+        use the built-in initializer.
+    w : numpy.ndarray, optional
+        Non-negative confidence weights with the same shape as ``y``. Larger
+        values give observations more influence. If omitted, observed values
+        receive equal weight and missing values receive zero weight.
+    di : numpy.ndarray, optional
+        Writable numeric array of shape ``(y.ndim,)`` containing one grid
+        spacing per dimension. If omitted, unit spacing is used. The supplied
+        array is normalized by its largest value in place.
+    robust : bool, optional
+        If true, perform robust iterations to reduce the influence of
+        outliers. The default is ``False``.
+    max_iter : int, optional
+        Maximum number of fitting iterations per robust iteration. The
+        default is ``1000``.
+    robust_iter : int, optional
+        Maximum number of robust reweighting iterations. The total number of
+        fitting iterations can be up to ``max_iter * robust_iter``. The
+        default is ``3``.
+    workers : int, optional
+        Number of workers passed to SciPy's multidimensional discrete cosine
+        transforms. The default is ``1``.
+    return_s : bool, optional
+        If true, return the smoothing parameter along with the fitted data.
+        This is useful when reusing or tuning the selected value. The default
+        is ``False``.
 
     Returns
     -------
-    np.ndarray
-        Gives the smoothed gridded data, with missing values filled with the prediction done
+    numpy.ndarray or tuple of (numpy.ndarray, float)
+        Smoothed data with the same shape as ``y``; missing locations are
+        predicted by the fitted surface. If ``return_s=True``, return a tuple
+        containing the estimate and the smoothing parameter.
+
+    Notes
+    -----
+    The nearest-neighbor initializer used for missing data currently supports
+    one-, two-, and three-dimensional arrays. Set ``s`` explicitly to reuse a
+    smoothing parameter selected for comparable data.
+
+    Examples
+    --------
+    Smooth data containing missing values and return the selected parameter::
+
+        estimate, smoothing = smoothn(data, robust=True, return_s=True)
+
+    Reuse a fixed smoothing parameter::
+
+        estimate = smoothn(data, s=smoothing)
 
     References
     ----------
-    [1] Garcia D. (2010) Robust smoothing of gridded data in one and higher dimensions with missing values.
-    Computational Statistics & Data Analysis, 2010; 54:1167-1178.
+    Garcia, D. (2010). Robust smoothing of gridded data in one and higher
+    dimensions with missing values. *Computational Statistics & Data Analysis*,
+    54, 1167–1178. https://doi.org/10.1016/j.csda.2009.09.020
     """
     # Create MaskedArray in case it contains (NaN, Inf)
     y = to_masked(y)
@@ -150,41 +195,39 @@ def smoothn(y, s=None, tolz=1e-3, z0=None, w=None, di=None,
     return z if not return_s else (z, s)
 
 
-# ================================================================================================
+# ===================================================================
+
 def gcv_score(s, y, w_tot, n, nf, dcty, lamb, aow=None):
     """
-    Calculates the Generalised Cross-Validation (GCV) score based on the weights assigned to the data.
+    Calculate the generalized cross-validation score for a candidate ``s``.
+
+    This helper evaluates the residual error and effective degrees of freedom
+    for the current weighted fit. It is used by :func:`smoothn` to select the
+    smoothing parameter automatically.
 
     Parameters
     ----------
     s : float
-        The smoothing parameter used in the algorithm.
+        Candidate smoothing parameter.
     y : np.ma.MaskedArray
         The input data as a masked array.
     w_tot : np.ndarray
-        The array of weights assigned to the data.
+        Weights used for the current fit.
     n : int
-        The size of the input data array, not calculated to save resources.
+        Total number of elements in the input array.
     nf : int
-        The number of finite elements in the input data array, not calculated to save resources.
+        Number of observed, finite elements.
     dcty : np.ndarray
-        The discrete cosine transform of the input data, considering the prediction and weights.
+        Discrete cosine transform of the current weighted estimate.
     lamb : np.ndarray
-        The lambda tensor of the input data array.
-    aow : Optional[float], default=None
-        The amount of weight in the input data, which is the mean of the weights.
+        Eigenvalue tensor for the smoothing operator.
+    aow : float
+        Mean weight in the input data.
 
     Returns
     -------
     float
-        The calculated GCV score for the input data based on the assigned weights.
-
-    Notes
-    -----
-    The GCV score is a statistical measure used for selecting the optimal smoothing parameter in
-    non-parametric regression problems, such as smoothing splines. The method is based on the principle
-    of minimizing the expected mean squared error (MSE) of the model, and it is widely used in signal
-    processing, computer vision, and machine learning applications.
+        GCV score for the candidate smoothing parameter.
     """
     gamm = 1 / (1 + s * lamb ** 2)
 
@@ -201,43 +244,45 @@ def gcv_score(s, y, w_tot, n, nf, dcty, lamb, aow=None):
     return gcv
 
 
-# ================================================================================================
+# ===================================================================
+
 def to_masked(y):
     """
-    Converts an input array into a masked array with NaN values masked.
+    Return ``y`` as a masked array, masking invalid values if needed.
 
     Parameters
     ----------
     y : ndarray
-        The input array to convert.
+        Input data. Existing masked arrays are returned unchanged.
 
     Returns
     -------
     ma.MaskedArray
-        The masked array with NaN values masked.
+        Masked input array. For an ordinary array, ``NaN`` and infinite
+        values are masked.
     """
     if not np.ma.isMaskedArray(y):
         y = np.ma.masked_invalid(y)
     return y
 
 
-# ================================================================================================
+# ====================================================================
+
 def create_lambda(y, dx):
     """
-    Creates a Lambda tensor for the `smoothn` function. It contains the eigenvalues of the difference matrix used in
-    the penalized least-squares process.
+    Build the eigenvalue tensor for the penalized least-squares operator.
 
     Parameters
     ----------
     y : np.ndarray
-        The data to process.
+        Input array; its shape defines the number of points per dimension.
     dx : tuple of float
-        The spatial difference between steps in each dimension.
+        Relative grid spacing for each dimension.
 
     Returns
     -------
     np.ndarray
-        The Lambda tensor
+        Eigenvalue tensor with the same shape as ``y``.
 
     References
     ----------
@@ -253,20 +298,22 @@ def create_lambda(y, dx):
     return lamb
 
 
-# ================================================================================================
+# ===================================================================
+
 def initz(y):
     """
-    Initialize the estimation values of y using nearest interpolation. Implemented for 1D, 2D and 3D.
+    Initialize missing observations by copying the nearest observed value.
 
     Parameters
     ----------
     y : np.ma.MaskedArray
-        Input masked array of shape (n,) for 1D, (m, n) for 2D, or (l, m, n) for 3D.
+        Input masked array. When it contains missing values, it must be
+        one-, two-, or three-dimensional.
 
     Returns
     -------
     np.ndarray
-        Array with the first guess of z, of the same shape as y.
+        Initial estimate with the same shape as ``y``.
     """
     if np.any(y.mask):
         _, li = distance_transform_edt(y.mask, return_indices=True)
@@ -285,27 +332,30 @@ def initz(y):
     return z0
 
 
-# ================================================================================================
+# ===================================================================
+
 def studentized_residuals(y, z, mask, s):
     """
-    Calculate the Studentized residuals of the approximation using the median absolute deviation and diagonal
-    elements of the hat matrix H.
+    Calculate robustly scaled residuals for the current smooth estimate.
+
+    Residuals are scaled by the median absolute deviation and an estimate of
+    the diagonal of the smoother's hat matrix.
 
     Parameters
     ----------
     y : np.ndarray
-        Input data.
+        Input data with missing values filled for the fit.
     z : np.ndarray
-        Data estimation.
+        Current smoothed estimate.
     mask : np.ndarray
-        Original mask of the data (y.mask).
+        Boolean array selecting observed values (true for observations).
     s : float
-        Smoothing factor.
+        Smoothing parameter used to estimate the hat-matrix diagonal.
 
     Returns
     -------
     np.ndarray
-        Array with studentized residuals of the approximation.
+        Studentized residual array with the same shape as ``y``.
     """
     r = y - z
 
@@ -323,22 +373,24 @@ def studentized_residuals(y, z, mask, s):
     return u
 
 
-# ================================================================================================
+# ===================================================================
+
 def biweight(u, c=4.685):
     """
-    Calculate the bisquare weighting of the residuals.
+    Return Tukey bisquare weights for standardized residuals.
 
     Parameters
     ----------
     u : np.ndarray
-        Studentized residual adjusted for standard deviation.
+        Studentized residuals.
     c : float, optional
-        Residual limit. Default is 4.685.
+        Cutoff beyond which residuals receive zero weight. The default is
+        ``4.685``.
 
     Returns
     -------
     np.ndarray
-        Array with biweights of the residuals.
+        Weights with the same shape as ``u``; each lies between zero and one.
     """
     subset = np.less(np.abs(u), c)
     bw = (1 - (u / c) ** 2) ** 2 * subset

@@ -1,38 +1,79 @@
 # -*- coding: utf-8 -*-
 """
-Implementation of inpaintn(y)
+Fill selected missing-value regions in gridded data.
 """
+
 __all__ = [
     'inpaintn'
 ]
 
-# ====== IMPORT LIBRARIES ======
+
+# === IMPORTS =======================================================
 
 import numpy as np
-from scipy.ndimage import label, sum_labels
+import scipy
 from .smoothn import smoothn
 
 
-# ================================================================================================
+# === FUNCTIONS =====================================================
 
 def inpaintn(data, s=None, structure=None, max_size=None,  robust=False, **kwargs):
     """
-    Fill missing values with a smoothn algorithm, based on the cosine discrete transform.
-    Returns the filled array.
+    Fill missing values by fitting a smooth surface with :func:`smoothn`.
+
+    Missing values are grouped into connected components. By default, every
+    missing value is eligible for filling; set ``max_size`` to fill only
+    components no larger than the requested size. Values outside the selected
+    components are preserved.
 
     Parameters
     ----------
-    data : np.ma.MaskedArray or np.ndarray
-        n-dimensional data to be filled.
-    s : None or float
-        Smoothing parameter, calculated automatically if not provided to minimize GCV score.
-    structure : int or tuple
-        Structure to count empty spaces. See scipy.ndimage.label function.
-    max_size : int
-        Maximum number of pixels in hole to be filled. Defaults to None, which fills every invalid
-        value
-    robust : bool
-        Indicates if a robust iteration is executed to avoid outliers.
+    data : numpy.ndarray or numpy.ma.MaskedArray
+        Gridded input data. For an ordinary array, ``NaN`` and infinite values
+        are treated as missing. For a masked array, its existing mask defines
+        the missing values.
+    s : float or None, optional
+        Smoothing parameter passed to :func:`smoothn`. If ``None``, it is
+        selected by generalized cross-validation (GCV). The default is
+        ``None``.
+    structure : numpy.ndarray, optional
+        Structuring element used to identify connected missing-value regions;
+        see :func:`scipy.ndimage.label`. If omitted, a full neighborhood of
+        size 3 in each dimension is used.
+    max_size : int or None, optional
+        Largest connected missing-value component to fill. ``None``, ``0``,
+        and ``-1`` fill all missing values; a positive value fills only
+        components containing at most that many elements. The default is
+        ``None``.
+    robust : bool, optional
+        If true, use robust iterations to reduce the influence of outliers.
+        The default is ``False``.
+    **kwargs
+        Additional keyword arguments forwarded to :func:`smoothn`, such as
+        ``tolz``, ``max_iter``, ``workers``, and ``return_s``.
+
+    Returns
+    -------
+    numpy.ma.MaskedArray or tuple of (numpy.ma.MaskedArray, float)
+        A copy of the input with selected missing values filled. Any
+        unselected masked regions remain masked. If ``return_s=True`` is
+        passed in ``kwargs``, also return the smoothing parameter selected or
+        used by :func:`smoothn`.
+
+    Notes
+    -----
+    When missing values require nearest-neighbor initialization, the current
+    implementation supports one-, two-, and three-dimensional data.
+
+    Examples
+    --------
+    Fill all missing values and estimate the smoothing parameter::
+
+        filled, smoothing = inpaintn(data, return_s=True)
+
+    Fill only missing regions containing at most 20 elements::
+
+        partly_filled = inpaintn(data, max_size=20, robust=True)
     """
     if isinstance(data, np.ndarray):
         data = np.ma.masked_invalid(data)
@@ -49,9 +90,9 @@ def inpaintn(data, s=None, structure=None, max_size=None,  robust=False, **kwarg
 
         if structure is None:
             structure = np.ones(tuple([3] * data.ndim), dtype=np.int16)
-        labeled, n_labels = label(data.mask, structure=structure)
+        labeled, n_labels = scipy.ndimage.label(data.mask, structure=structure)
 
-        sizes = sum_labels(np.ones_like(data), labeled, index=range(n_labels + 1))
+        sizes = scipy.ndimage.sum_labels(np.ones_like(data), labeled, index=range(n_labels + 1))
         mask_size = sizes <= max_size
         mask_clean = mask_size[labeled]
 
