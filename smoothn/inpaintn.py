@@ -12,12 +12,20 @@ __all__ = [
 
 import numpy as np
 import scipy
+
 from .smoothn import smoothn
 
 
 # === FUNCTIONS =====================================================
 
-def inpaintn(data, s=None, structure=None, max_size=None,  robust=False, **kwargs):
+def inpaintn(
+    data: np.ndarray | np.ma.MaskedArray,
+    s: float | int | None = None,
+    structure: np.ndarray | None = None,
+    max_size: int | None = None,
+    robust: bool = False,
+    **kwargs
+):
     """
     Fill missing values by fitting a smooth surface with :func:`smoothn`.
 
@@ -75,8 +83,7 @@ def inpaintn(data, s=None, structure=None, max_size=None,  robust=False, **kwarg
 
         partly_filled = inpaintn(data, max_size=20, robust=True)
     """
-    if isinstance(data, np.ndarray):
-        data = np.ma.masked_invalid(data)
+    data = np.ma.masked_invalid(data)
 
     # copy array to avoid modifications
     z = data.copy()

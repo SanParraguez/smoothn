@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Smooth and predict incomplete gridded data.
 """
@@ -10,16 +9,24 @@ __all__ = [
 # === IMPORTS =======================================================
 
 import numpy as np
-from scipy.fft import dctn, idctn
-from scipy.optimize import minimize_scalar
-from scipy.ndimage import distance_transform_edt
+import scipy
 
 
 # === FUNCTIONS =====================================================
 
-def smoothn(y, s=None, tolz=1e-3, z0=None, w=None, di=None,
-            robust=False, max_iter=100, robust_iter=3, workers=1,
-            return_s=False):
+def smoothn(
+    y: np.ndarray | np.ma.MaskedArray,
+    s: int | float | None = None,
+    tolz: int | float = 1e-3,
+    z0: np.ndarray | None = None,
+    w: np.ndarray | None = None,
+    di: np.ndarray | None = None,
+    robust: bool = False,
+    max_iter: int = 100,
+    robust_iter: int = 3,
+    workers: int = 1,
+    return_s: bool = False
+):
     """
     Smooth gridded data and predict values at missing locations.
 
@@ -51,7 +58,7 @@ def smoothn(y, s=None, tolz=1e-3, z0=None, w=None, di=None,
         Larger values give observations more influence. If omitted, observed
         values receive equal weight and missing values receive zero weight.
     di : numpy.ndarray, optional
-        Numeric array of shape ``(y.ndim,)`` containing one positive grid
+        Numeric array of shape ``(y.ndim, )`` containing one positive grid
         spacing per dimension. If omitted, unit spacing is used. A normalized
         copy is used internally; the supplied array is not modified.
     robust : bool, optional
@@ -102,7 +109,7 @@ def smoothn(y, s=None, tolz=1e-3, z0=None, w=None, di=None,
     54, 1167–1178. https://doi.org/10.1016/j.csda.2009.09.020
     """
     # Create MaskedArray in case it contains (NaN, Inf)
-    y = to_masked(y)
+    y = np.ma.masked_invalid(y)
 
     n = y.size
     shape = y.shape
@@ -121,9 +128,10 @@ def smoothn(y, s=None, tolz=1e-3, z0=None, w=None, di=None,
         s = float(s)
 
     isauto = s is None
+    s = 0.0 if s is None else s
+
     if n == 1:
         z = np.asarray(y.filled(0.0), dtype=float)
-        s = 0.0 if isauto else s
         return z if not return_s else (z, s)
 
     # Create spacing vector
@@ -157,13 +165,13 @@ def smoothn(y, s=None, tolz=1e-3, z0=None, w=None, di=None,
     # Create Lambda tensor (see reference) and calculate Gamma if `s` is provided
     lamb = create_lambda(y, di)
     if isauto:
-        active_dimensions = np.count_nonzero(np.asarray(shape) > 1)
+        active_dimensions = sum(size > 1 for size in shape)
         h_lim = np.array([0.99, 1e-6])
         h_power = h_lim ** (2 / active_dimensions)
         s_lim = (((1 + np.sqrt(1 + 8 * h_power)) / (4 * h_power)) ** 2 - 1) / 16
         gamm = None
     else:
-        s_lim = None
+        s_lim = -1
         gamm = 1 / (1 + s * lamb ** 2)
 
     w_tot = w.copy()
@@ -194,22 +202,22 @@ def smoothn(y, s=None, tolz=1e-3, z0=None, w=None, di=None,
 
             # Calculate discrete cosine transform
             xdc = w_tot * (y_fill - z) + z
-            dcty = dctn(xdc, norm='ortho', workers=workers)
+            dcty = scipy.fft.dctn(xdc, norm='ortho', workers=workers)
 
-            # Estimate value of s
+            # Estimate value of s (only if iteration is a power of 2)
             if isauto and (iteration & (iteration - 1)) == 0:
                 log_bounds = np.log10(s_lim)
-                optimum = minimize_scalar(
+                optimum = scipy.optimize.minimize_scalar(
                     lambda log_s: gcv_score(
-                        10 ** log_s, y, w_tot, n, nf, dcty, lamb, aow,
-                        workers=workers),
+                        10 ** log_s, y, w_tot, n, nf, dcty, lamb, aow, workers=workers
+                    ),
                     bounds=(log_bounds[0], log_bounds[1]), method='bounded',
                     options={'xatol': 0.1})
                 s = float(10 ** optimum.x)
                 gamm = 1 / (1 + s * lamb ** 2)
 
             # Calculate inverse discrete cosine transform
-            smoothed = idctn(gamm * dcty, norm='ortho', workers=workers)
+            smoothed = scipy.fft.idctn(gamm * dcty, norm='ortho', workers=workers)
             z = relaxation * smoothed + (1 - relaxation) * z
 
             change = np.linalg.norm(previous - z)
@@ -220,7 +228,8 @@ def smoothn(y, s=None, tolz=1e-3, z0=None, w=None, di=None,
         if not robust:
             break
 
-        u = studentized_residuals(y_fill, z, ~y.mask, s, di=di)
+        observed = ~np.ma.getmaskarray(y)
+        u = studentized_residuals(y_fill, z, observed, s, di=di)
         robust_weights = biweight(u)
         updated_weights = w * robust_weights
         if not np.any(updated_weights):
@@ -232,7 +241,17 @@ def smoothn(y, s=None, tolz=1e-3, z0=None, w=None, di=None,
 
 # ===================================================================
 
-def gcv_score(s, y, w_tot, n, nf, dcty, lamb, aow=None, workers=1):
+def gcv_score(
+    s: int | float,
+    y: np.ma.MaskedArray,
+    w_tot: np.ndarray,
+    n: int,
+    nf: int,
+    dcty: np.ndarray,
+    lamb: np.ndarray,
+    aow: int | float = 1.0,
+    workers: int = 1
+):
     """
     Calculate the generalized cross-validation score for a candidate ``s``.
 
@@ -258,6 +277,9 @@ def gcv_score(s, y, w_tot, n, nf, dcty, lamb, aow=None, workers=1):
         Eigenvalue tensor for the smoothing operator.
     aow : float
         Mean weight in the input data.
+    workers : int
+        Number of workers passed to SciPy's multidimensional discrete cosine
+        transforms. The default is ``1``.
 
     Returns
     -------
@@ -268,39 +290,20 @@ def gcv_score(s, y, w_tot, n, nf, dcty, lamb, aow=None, workers=1):
 
     if aow > 0.9:
         a = dcty * (gamm - 1)
-        rss = np.sum(a ** 2)
+        rss: float = np.sum(a ** 2)
     else:
-        y_hat = idctn(dcty * gamm, norm='ortho', workers=workers)
+        y_hat = scipy.fft.idctn(dcty * gamm, norm='ortho', workers=workers)
         dy = y.compressed() - y_hat[~y.mask]
-        rss = np.sum((np.sqrt(w_tot[~y.mask]) * dy) ** 2)
+        rss: float = np.sum((np.sqrt(w_tot[~y.mask]) * dy) ** 2)
 
     trh = gamm.sum()
     gcv = rss / nf / (1 - trh / n) ** 2
     return gcv
 
 
-# ===================================================================
-
-def to_masked(y):
-    """
-    Return ``y`` as a masked array, masking invalid values if needed.
-
-    Parameters
-    ----------
-    y : ndarray or numpy.ma.MaskedArray
-        Input data. Non-finite values are combined with any existing mask.
-
-    Returns
-    -------
-    ma.MaskedArray
-        Input array with non-finite values masked.
-    """
-    return np.ma.masked_invalid(y)
-
-
 # ====================================================================
 
-def create_lambda(y, dx):
+def create_lambda(y: np.ndarray, dx: tuple | np.ndarray) -> np.ndarray:
     """
     Build the eigenvalue tensor for the penalized least-squares operator.
 
@@ -308,7 +311,7 @@ def create_lambda(y, dx):
     ----------
     y : np.ndarray
         Input array; its shape defines the number of points per dimension.
-    dx : tuple of float
+    dx : tuple | np.ndarray
         Relative grid spacing for each dimension.
 
     Returns
@@ -332,7 +335,7 @@ def create_lambda(y, dx):
 
 # ===================================================================
 
-def initz(y):
+def initz(y: np.ma.MaskedArray) -> np.ndarray:
     """
     Initialize missing observations using nearest neighbors and coarse smoothing.
 
@@ -348,7 +351,7 @@ def initz(y):
         Initial estimate with the same shape as ``y``.
     """
     if np.any(y.mask):
-        _, li = distance_transform_edt(y.mask, return_indices=True)
+        _, li = scipy.ndimage.distance_transform_edt(y.mask, return_indices=True)
         z0 = np.zeros(y.shape)
         z0[~y.mask] = y[~y.mask]
         if y.ndim == 1:
@@ -362,18 +365,24 @@ def initz(y):
     else:
         z0 = np.asarray(y.filled(0.0), dtype=float)
 
-    coefficients = dctn(z0, norm='ortho')
+    coefficients = scipy.fft.dctn(z0, norm='ortho')
     for axis, size in enumerate(y.shape):
         retained = int(np.ceil(size / 10))
         selection = [slice(None)] * y.ndim
         selection[axis] = slice(retained, None)
         coefficients[tuple(selection)] = 0
-    return idctn(coefficients, norm='ortho')
+    return scipy.fft.idctn(coefficients, norm='ortho')
 
 
 # ===================================================================
 
-def studentized_residuals(y, z, mask, s, di=None):
+def studentized_residuals(
+    y: np.ndarray,
+    z: np.ndarray,
+    mask: np.ndarray,
+    s: int | float,
+    di: np.ndarray | None = None
+) -> np.ndarray:
     """
     Calculate robustly scaled residuals for the current smooth estimate.
 
@@ -423,7 +432,7 @@ def studentized_residuals(y, z, mask, s, di=None):
 
 # ===================================================================
 
-def biweight(u, c=4.685):
+def biweight(u: np.ndarray, c: int | float = 4.685) -> np.ndarray:
     """
     Return Tukey bisquare weights for standardized residuals.
 
