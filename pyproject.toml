@@ -1,0 +1,44 @@
+# ---------------------------------------------------------------------
+# Build config
+# ---------------------------------------------------------------------
+
+[build-system]
+
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+# ---------------------------------------------------------------------
+# Project metadata
+# ---------------------------------------------------------------------
+
+[project]
+
+name = "smoothn"
+dynamic = ["version", "dependencies", "optional-dependencies"]
+
+description = "Python implementation of the smoothn function originally developed by D. Garcia in Matlab."
+readme = "README.md"
+
+authors = [
+    { name = "Santiago Parraguez Cerda"}
+]
+
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+
+requires-python = ">= 3.9"
+
+[project.urls]
+
+Repository = "https://github.com/SanParraguez/smoothn.git"
+
+# ---------------------------------------------------------------------
+# Dynamic dependencies
+# ---------------------------------------------------------------------
+
+[tool.setuptools.dynamic]
+version = { attr = "smoothn.__version__" }
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools.dynamic.optional-dependencies]
+dev = { file = ["requirements-dev.txt"] }
