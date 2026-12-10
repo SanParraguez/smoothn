@@ -121,12 +121,15 @@ def smoothn(
         raise ValueError('Input data must contain at least one finite observation')
     if max_iter < 1 or robust_iter < 1:
         raise ValueError('max_iter and robust_iter must be positive')
+    if max_iter % int(max_iter) != 0:
+        raise ValueError('max_iter must be integer')
 
     if s is not None:
         if np.ndim(s) != 0 or not np.isfinite(s) or s < 0:
             raise ValueError('s must be a finite non-negative scalar')
         s = float(s)
 
+    max_iter = int(max_iter)
     isauto = s is None
     s = 0.0 if s is None else s
 
