@@ -24,8 +24,8 @@ https://doi.org/10.1016/j.envsoft.2011.10.015
 """
 
 __name__ = 'smoothn'
-__version__ = '1.1.3'
-__release__ = '2024-01'
+__version__ = '1.0.0'
+__release__ = '2026-12-11'
 
 __all__ = [
     'smoothn',
